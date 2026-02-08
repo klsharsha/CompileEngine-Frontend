@@ -1,205 +1,185 @@
 import './App.css';
 import { useEffect, useMemo, useRef, useState } from 'react';
 
+const TERMINAL_STATUSES = [
+  'SUCCESS',
+  'TIME_LIMIT_EXCEEDED',
+  'MEMORY_LIMIT_EXCEEDED',
+  'RUNTIME_ERROR'
+];
+
 function App() {
   const apiBase = process.env.REACT_APP_API_BASE || '/api';
 
-  const templates = useMemo(
-    () => ({
-      JAVA:
-        'public class Main {\n    public static void main(String[] args) {\n        System.out.println("Hello World");\n    }\n}\n',
-      PYTHON: 'print("Hello World")\n',
-      C:
-        '#include <stdio.h>\n\nint main() {\n    printf("Hello World\\n");\n    return 0;\n}\n',
-      CPP:
-        '#include <bits/stdc++.h>\nusing namespace std;\n\nint main() {\n    cout << "Hello World" << endl;\n    return 0;\n}\n',
-      JAVASCRIPT: 'console.log("Hello World");\n',
-    }),
-    []
-  );
-
-  const languageOptions = [
-    { value: 'JAVA', label: 'Java' },
-    { value: 'PYTHON', label: 'Python' },
-    { value: 'C', label: 'C' },
-    { value: 'CPP', label: 'C++' },
-    { value: 'JAVASCRIPT', label: 'JavaScript' },
-  ];
+  const templates = useMemo(() => ({
+    JAVA:
+      'public class Main {\n' +
+      '    public static void main(String[] args) {\n' +
+      '        System.out.println("Hello World");\n' +
+      '    }\n' +
+      '}\n',
+    PYTHON: 'print("Hello World")\n',
+    C:
+      '#include <stdio.h>\n\n' +
+      'int main() {\n' +
+      '    printf("Hello World\\n");\n' +
+      '    return 0;\n' +
+      '}\n',
+    CPP:
+      '#include <bits/stdc++.h>\nusing namespace std;\n\nint main() {\n    cout << "Hello World" << endl;\n}\n',
+    JAVASCRIPT: 'console.log("Hello World");\n',
+  }), []);
 
   const [language, setLanguage] = useState('JAVA');
   const [code, setCode] = useState(templates.JAVA);
   const [input, setInput] = useState('');
+
   const [submissionId, setSubmissionId] = useState(null);
   const [status, setStatus] = useState('IDLE');
-  const [output, setOutput] = useState('');
-  const [error, setError] = useState('');
+  const [programOutput, setProgramOutput] = useState('');
+  const [transportError, setTransportError] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+
   const pollRef = useRef(null);
 
+  /* Load template on language change */
   useEffect(() => {
-    if (!code.trim()) {
-      setCode(templates[language]);
-    }
+    setCode(templates[language]);
   }, [language, templates]);
 
+  /* Poll submission status (defensive & response-driven) */
   useEffect(() => {
-    if (!submissionId || !['PENDING', 'RUNNING'].includes(status)) {
-      return undefined;
-    }
+    if (!submissionId) return;
 
     const poll = async () => {
       try {
-        const response = await fetch(`${apiBase}/submissions/${submissionId}`);
-        if (!response.ok) {
-          throw new Error(`Status check failed (${response.status})`);
-        }
-        const data = await response.json();
+        const res = await fetch(`${apiBase}/submissions/${submissionId}`);
+        if (!res.ok) throw new Error('Status check failed');
+
+        const data = await res.json();
+
         setStatus(data.status || 'UNKNOWN');
-        setOutput(data.output || '');
+        setTransportError('');
+
+        if (typeof data.output === 'string') {
+          setProgramOutput(data.output);
+        }
+
+        const isTerminal =
+          TERMINAL_STATUSES.includes(data.status) ||
+          (data.output && data.output.length > 0);
+
+        if (isTerminal) {
+          clearInterval(pollRef.current);
+        }
       } catch (err) {
-        setError(err.message);
+        setTransportError(err.message);
+        clearInterval(pollRef.current);
       }
     };
 
+    poll();
     pollRef.current = setInterval(poll, 1500);
     return () => clearInterval(pollRef.current);
-  }, [apiBase, submissionId, status]);
+  }, [apiBase, submissionId]);
 
-  const handleSubmit = async (event) => {
-    event.preventDefault();
-    setError('');
-    setOutput('');
+  /* Submit */
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+
     setIsSubmitting(true);
+    setProgramOutput('');
+    setTransportError('');
+    setStatus('PENDING');
+    setSubmissionId(null);
 
     try {
-      const response = await fetch(`${apiBase}/submit`, {
+      const res = await fetch(`${apiBase}/submit`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ language, code, input }),
       });
 
-      if (!response.ok) {
-        throw new Error(`Submit failed (${response.status})`);
-      }
+      if (!res.ok) throw new Error('Submission failed');
 
-      const data = await response.json();
-      setSubmissionId(data.submissionId || null);
-      setStatus(data.status || 'PENDING');
+      const data = await res.json();
+      setSubmissionId(data.submissionId);
     } catch (err) {
-      setError(err.message);
-      setStatus('ERROR');
+      setTransportError(err.message);
     } finally {
       setIsSubmitting(false);
     }
   };
 
+  /* Decide output text */
+  const isRunning = status === 'PENDING' || status === 'RUNNING';
+
+  let outputText = 'No output yet.';
+  if (programOutput) outputText = programOutput;
+  else if (transportError) outputText = `Error: ${transportError}`;
+  else if (isRunning) outputText = 'Running...';
+
+  /* Decide output color based on RESPONSE */
+  const getOutputClass = () => {
+    if (!programOutput) {
+      if (isRunning) return 'running';
+      return 'idle';
+    }
+
+    const lower = programOutput.toLowerCase();
+    if (
+      lower.includes('error') ||
+      lower.includes('exception') ||
+      lower.includes('segmentation') ||
+      lower.includes('killed')
+    ) {
+      return 'runtime_error';
+    }
+    return 'success';
+  };
+
   return (
     <div className="page">
-      <header className="hero">
-        <div className="hero-text">
-          <p className="eyebrow">Secure Async Compiler</p>
-          <h1>Execute untrusted code safely at scale</h1>
-          <p className="subhead">
-            Docker-isolated execution, queue-based scheduling, strict time and memory limits.
-            Submit code and poll results asynchronously.
-          </p>
-          <div className="meta-grid">
-            <div>
-              <span>Languages</span>
-              <strong>Java, Python, C, C++, JS</strong>
-            </div>
-            <div>
-              <span>Queue</span>
-              <strong>RabbitMQ</strong>
-            </div>
-            <div>
-              <span>Sandbox</span>
-              <strong>Docker runners</strong>
-            </div>
-          </div>
-        </div>
-        <div className="hero-panel">
-          <div className="panel-title">Submission Status</div>
-          <div className={`status-pill status-${status.toLowerCase()}`}>
-            {status}
-          </div>
-          <div className="panel-row">
-            <span>Submission ID</span>
-            <strong>{submissionId || '-'}</strong>
-          </div>
-          <div className="panel-row">
-            <span>Queue</span>
-            <strong>Asynchronous</strong>
-          </div>
-          <div className="panel-row">
-            <span>Sandbox</span>
-            <strong>Isolated container</strong>
-          </div>
-          {error && <div className="panel-error">{error}</div>}
+      <header className="header">
+        <h1>CompileEngine</h1>
+        <div className="status-bar">
+          <span>Status</span>
+          <span className="status-pill">{status}</span>
         </div>
       </header>
 
       <main className="workspace">
         <section className="card">
-          <div className="card-header">
-            <h2>Submit Code</h2>
-            <div className="controls">
-              <label htmlFor="language">Language</label>
-              <select
-                id="language"
-                value={language}
-                onChange={(e) => setLanguage(e.target.value)}
-              >
-                {languageOptions.map((option) => (
-                  <option key={option.value} value={option.value}>
-                    {option.label}
-                  </option>
-                ))}
-              </select>
-              <button
-                type="button"
-                className="ghost"
-                onClick={() => setCode(templates[language])}
-              >
-                Load template
-              </button>
-            </div>
-          </div>
+          <form onSubmit={handleSubmit}>
+            <select value={language} onChange={e => setLanguage(e.target.value)}>
+              {Object.keys(templates).map(lang => (
+                <option key={lang} value={lang}>{lang}</option>
+              ))}
+            </select>
 
-          <form onSubmit={handleSubmit} className="form-grid">
-            <div>
-              <label htmlFor="code">Code</label>
-              <textarea
-                id="code"
-                value={code}
-                onChange={(e) => setCode(e.target.value)}
-                placeholder="Write your code here..."
-                spellCheck="false"
-              />
-            </div>
-            <div>
-              <label htmlFor="input">Input (stdin)</label>
-              <textarea
-                id="input"
-                value={input}
-                onChange={(e) => setInput(e.target.value)}
-                placeholder="Optional input..."
-              />
-            </div>
-            <div className="form-actions">
-              <button type="submit" disabled={isSubmitting}>
-                {isSubmitting ? 'Submitting...' : 'Submit for execution'}
-              </button>
-            </div>
+            <textarea
+              value={code}
+              onChange={e => setCode(e.target.value)}
+              spellCheck="false"
+            />
+
+            <textarea
+              value={input}
+              onChange={e => setInput(e.target.value)}
+              placeholder="Input"
+            />
+
+            <button disabled={isSubmitting}>
+              {isSubmitting ? 'Submitting…' : 'Run'}
+            </button>
           </form>
         </section>
 
-        <section className="card output-card">
-          <div className="card-header">
-            <h2>Output</h2>
-            <p>Polling results from the execution queue.</p>
-          </div>
-          <pre className="output">{output || 'No output yet.'}</pre>
+        <section className="card">
+          <h2>Output</h2>
+          <pre className={`output ${getOutputClass()}`}>
+            {outputText}
+          </pre>
         </section>
       </main>
     </div>
